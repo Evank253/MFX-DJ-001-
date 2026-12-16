@@ -1,0 +1,37 @@
+# Node / frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# CMake / native builds
+build/
+cmake-build-*/
+out/
+.cache/
+*.obj
+*.o
+*.dll
+*.lib
+*.pdb
+*.exe
+
+# Local application data and audio
+*.db
+*.db-shm
+*.db-wal
+*.wav
+*.mp3
+*.flac
+*.m4a
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
