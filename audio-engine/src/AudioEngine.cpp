@@ -110,7 +110,7 @@ EngineStatus AudioEngine::status() const {
         result.durationSeconds[i] = deck.transport.getLengthInSeconds();
         result.positionSeconds[i] = deck.transport.getCurrentPosition();
     }
-    if (const auto* device = deviceManager.getCurrentAudioDevice())
+    if (auto* device = deviceManager.getCurrentAudioDevice())
         result.deviceError = device->getLastError();
     return result;
 }
