@@ -15,7 +15,7 @@ function formatTime(seconds: number) {
 }
 
 function Deck({ name, id, status, onRefresh, onError }: {
-  name: "A" | "B"; id: DeckId; status: DeckStatus;
+  name: "A" | "B"; id: DeckId; status: DeckStatus; desktop: boolean;
   onRefresh: () => Promise<void>; onError: (message: string) => void;
 }) {
   const [gain, setGain] = useState(80);
@@ -61,7 +61,7 @@ function Deck({ name, id, status, onRefresh, onError }: {
       <div className="transport">
         <button className="primary" disabled={!status.loaded || busy} onClick={() => void transport(status.playing ? "pause" : "play")}>{status.playing ? "PAUSE" : "PLAY"}</button>
         <button disabled={!status.loaded || busy} onClick={() => void transport("stop")}>CUE / STOP</button>
-        <button disabled={busy} onClick={() => void run(load)}>LOAD TRACK</button>
+        <button disabled={!desktop || busy} onClick={() => void run(load)}>LOAD TRACK</button>
       </div>
       <label className="control-label">CHANNEL GAIN <strong>{gain}%</strong></label>
       <input aria-label={`Deck ${name} gain`} type="range" min="0" max="100" value={gain}
@@ -118,8 +118,8 @@ export default function App() {
         {error && <div role="alert" className="engine-error">{error}</div>}
         {!desktop && <div className="engine-error">Open the installed desktop app to access native audio. Browser preview does not provide audio playback.</div>}
         <div className="decks">
-          <Deck name="A" id={0} status={status.deck_a} onRefresh={refresh} onError={setError} />
-          <Deck name="B" id={1} status={status.deck_b} onRefresh={refresh} onError={setError} />
+          <Deck name="A" id={0} status={status.deck_a} desktop={desktop} onRefresh={refresh} onError={setError} />
+          <Deck name="B" id={1} status={status.deck_b} desktop={desktop} onRefresh={refresh} onError={setError} />
         </div>
         <section className="mixer panel">
           <div className="mixer-title"><div><span className="eyebrow">MASTER SECTION</span><h2>Central mixer</h2></div><span className="muted">{status.device_ready ? "OUTPUT CONNECTED" : "OUTPUT OFFLINE"}</span></div>
