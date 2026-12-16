@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::{ffi::{CStr, CString}, path::{Path, PathBuf}, ptr::NonNull, sync::Mutex};
 use tauri::{Manager, State};
 
+type AbiVersion = unsafe extern "C" fn() -> u32;
 type Create = unsafe extern "C" fn() -> *mut std::ffi::c_void;
 type Destroy = unsafe extern "C" fn(*mut std::ffi::c_void);
 type Initialise = unsafe extern "C" fn(*mut std::ffi::c_void, *mut i8, u32) -> i32;
