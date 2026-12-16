@@ -1,0 +1,51 @@
+name: Windows desktop build
+
+on:
+  push:
+    branches: [Python-3]
+  pull_request:
+    branches: [Python-3]
+  workflow_dispatch:
+
+jobs:
+  windows-build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up CMake
+        uses: lukka/get-cmake@latest
+
+      - name: Configure JUCE audio engine
+        run: cmake -S audio-engine -B audio-engine/build -A x64
+
+      - name: Build native audio DLL
+        run: cmake --build audio-engine/build --config Release --parallel
+
+      - name: Verify native DLL exists
+        shell: pwsh
+        run: |
+          if (!(Test-Path "audio-engine/build/mfx_dj_audio_engine.dll")) {
+            throw "Expected native audio DLL was not produced."
+          }
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm install
+
+      - name: Build React frontend
+        working-directory: apps/desktop
+        run: npm run build
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Tauri desktop host
+        working-directory: apps/desktop
+        run: npm run tauri -- build --no-bundle
