@@ -14,7 +14,7 @@ function formatTime(seconds: number) {
   return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
 }
 
-function Deck({ name, id, status, onRefresh, onError }: {
+function Deck({ name, id, status, desktop, onRefresh, onError }: {
   name: "A" | "B"; id: DeckId; status: DeckStatus; desktop: boolean;
   onRefresh: () => Promise<void>; onError: (message: string) => void;
 }) {
@@ -34,10 +34,8 @@ function Deck({ name, id, status, onRefresh, onError }: {
       filters: [{ name: "Audio", extensions: ["wav", "aiff", "aif", "flac", "mp3", "ogg"] }]
     });
     if (typeof selected !== "string") return;
-    await run(async () => {
-      await invoke("audio_load_file", { deck: id, path: selected });
-      setTrackName(selected.split(/[\\/]/).pop() ?? selected);
-    });
+    await invoke("audio_load_file", { deck: id, path: selected });
+    setTrackName(selected.split(/[\\/]/).pop() ?? selected);
   };
   const transport = (action: "play" | "pause" | "stop") =>
     run(() => invoke("audio_transport", { action, deck: id }));
