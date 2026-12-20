@@ -17,16 +17,17 @@ impl FileAuthorizationBroker{
   let canonical=fs::canonicalize(selected).map_err(|_|"Selected file could not be resolved.")?;
   let mut source=File::open(&canonical).map_err(|_|"Selected file could not be opened.")?;
   let opened=source.metadata().map_err(|_|"Selected file metadata unavailable.")?;
-  let path_meta=fs::metadata(&canonical).map_err(|_|"Selected file changed during authorization.")?;
-  if !opened.is_file()||!same_file(&opened,&path_meta)||!same_file(&before,&path_meta){return Err("Selected file changed during authorization.".into())}
+  let path_check=File::open(&canonical).map_err(|_|"Selected file changed during authorization.")?;
+  let path_meta=path_check.metadata().map_err(|_|"Selected file metadata unavailable.")?;
+  if !opened.is_file()||!path_meta.is_file()||!same_file(&source,&path_check){return Err("Selected file changed during authorization.".into())}
   let id=Uuid::new_v4();let staged_path=self.cache.join(format!("mfx-import-{id}.{ext}"));
   let mut staged=OpenOptions::new().write(true).create_new(true).open(&staged_path).map_err(|_|"Private import staging failed.")?;
   if let Err(e)=io::copy(&mut source,&mut staged){let _=fs::remove_file(&staged_path);return Err(format!("Audio staging failed: {e}"))}
   if let Err(e)=staged.flush(){let _=fs::remove_file(&staged_path);return Err(format!("Audio staging failed: {e}"))}
   let after=source.metadata().map_err(|_|"Selected file could not be revalidated.")?;
-  let now=fs::metadata(&canonical).map_err(|_|"Selected file changed during import.")?;
+  let now=File::open(&canonical).map_err(|_|"Selected file changed during import.")?;
   let link=fs::symlink_metadata(selected).map_err(|_|"Selected file changed during import.")?;
-  if !same_file(&opened,&after)||!same_file(&opened,&now)||link.file_type().is_symlink()||after.len()!=opened.len()||after.modified().ok()!=opened.modified().ok(){drop(staged);let _=fs::remove_file(&staged_path);return Err("Selected file changed during import; select it again.".into())}
+  if !same_file(&source,&now)||link.file_type().is_symlink()||after.len()!=opened.len()||after.modified().ok()!=opened.modified().ok(){drop(staged);let _=fs::remove_file(&staged_path);return Err("Selected file changed during import; select it again.".into())}
   let name=selected.file_name().and_then(|x|x.to_str()).unwrap_or("Audio file").to_string();
   self.grants.lock().map_err(|_|"Authorization state unavailable.")?.insert(id,Grant{deck,path:staged_path,expires:Instant::now()+TTL});
   Ok(FileGrantDescriptor{grant_id:id.to_string(),display_name:name})
@@ -44,13 +45,46 @@ impl FileAuthorizationBroker{
  pub fn revoke(&self,token:&str)->Result<(),String>{let id=Uuid::parse_str(token).map_err(|_|"Invalid file authorization.")?;if let Some(g)=self.grants.lock().map_err(|_|"Authorization state unavailable.")?.remove(&id){let _=fs::remove_file(g.path);}Ok(())}
  #[cfg(test)] fn expire(&self,token:&str){if let Ok(id)=Uuid::parse_str(token){if let Ok(mut g)=self.grants.lock(){if let Some(x)=g.get_mut(&id){x.expires=Instant::now()-Duration::from_secs(1)}}}}
 }
-#[cfg(unix)] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{use std::os::unix::fs::MetadataExt;a.dev()==b.dev()&&a.ino()==b.ino()}
-#[cfg(windows)] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{use std::os::windows::fs::MetadataExt;match (a.volume_serial_number(),a.file_index(),b.volume_serial_number(),b.file_index()){(Some(av),Some(ai),Some(bv),Some(bi))=>av==bv&&ai==bi,_=>false}}
-#[cfg(not(any(unix,windows)))] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{a.len()==b.len()&&a.modified().ok()==b.modified().ok()}
+// Compare open file handles rather than path metadata. On Windows this uses the
+// stable Win32 handle API; std::os::windows::fs::MetadataExt's file identity
+// accessors are still unstable on the stable Rust toolchain used by CI.
+#[cfg(unix)]
+fn same_file(a:&File,b:&File)->bool{
+ use std::os::unix::fs::MetadataExt;
+ match (a.metadata(),b.metadata()){(Ok(a),Ok(b))=>a.dev()==b.dev()&&a.ino()==b.ino(),_=>false}
+}
+#[cfg(windows)]
+fn same_file(a:&File,b:&File)->bool{
+ use std::{mem::MaybeUninit,os::windows::io::AsRawHandle};
+ #[repr(C)]
+ struct FileTime{low:u32,high:u32}
+ #[repr(C)]
+ struct ByHandleFileInformation{
+  attributes:u32,creation:FileTime,last_access:FileTime,last_write:FileTime,
+  volume_serial:u32,size_high:u32,size_low:u32,links:u32,index_high:u32,index_low:u32,
+ }
+ #[link(name="Kernel32")]
+ unsafe extern "system"{
+  fn GetFileInformationByHandle(handle:*mut std::ffi::c_void,info:*mut ByHandleFileInformation)->i32;
+ }
+ unsafe fn identity(file:&File)->Option<(u32,u32,u32)>{
+  let mut info=MaybeUninit::<ByHandleFileInformation>::uninit();
+  if GetFileInformationByHandle(file.as_raw_handle(),info.as_mut_ptr())==0{return None}
+  let info=info.assume_init();
+  Some((info.volume_serial,info.index_high,info.index_low))
+ }
+ // Failure to retrieve either identity is deliberately a denial.
+ unsafe{match(identity(a),identity(b)){(Some(a),Some(b))=>a==b,_=>false}}
+}
+#[cfg(not(any(unix,windows)))]
+fn same_file(a:&File,b:&File)->bool{
+ match (a.metadata(),b.metadata()){(Ok(a),Ok(b))=>a.len()==b.len()&&a.modified().ok()==b.modified().ok(),_=>false}
+}
 #[cfg(test)] mod tests{
  use super::*;use std::io::Write;
  fn root()->PathBuf{let p=std::env::temp_dir().join(format!("mfx-sec-{}",Uuid::new_v4()));fs::create_dir_all(&p).unwrap();p}
  fn audio(p:&Path)->PathBuf{let f=p.join("track.wav");let mut h=File::create(&f).unwrap();h.write_all(b"RIFF-test-audio").unwrap();f}
+ #[test]fn open_handle_identity_matches_only_the_same_file(){let r=root();let f=audio(&r);let same=File::open(&f).unwrap();let same_again=File::open(&f).unwrap();let other_path=r.join("other.wav");fs::write(&other_path,b"RIFF-test-audio").unwrap();let other=File::open(other_path).unwrap();assert!(same_file(&same,&same_again));assert!(!same_file(&same,&other));fs::remove_dir_all(r).unwrap()}
  #[test]fn selected_file_is_staged_and_original_is_unchanged(){let r=root();let f=audio(&r);let original=fs::read(&f).unwrap();let b=FileAuthorizationBroker::new(r.join("cache")).unwrap();let g=b.issue(&f,0).unwrap();let staged=b.consume(&g.grant_id,0).unwrap();assert_eq!(fs::read(staged).unwrap(),original);assert_eq!(fs::read(&f).unwrap(),original);assert!(b.consume(&g.grant_id,0).is_err());fs::remove_dir_all(r).unwrap()}
  #[test]fn malformed_and_forged_grants_are_rejected(){let r=root();let b=FileAuthorizationBroker::new(r.join("cache")).unwrap();assert!(b.consume("bad-token",0).is_err());assert!(b.consume(&Uuid::new_v4().to_string(),0).is_err());fs::remove_dir_all(r).unwrap()}
  #[test]fn grants_are_deck_bound_and_one_use(){let r=root();let f=audio(&r);let b=FileAuthorizationBroker::new(r.join("cache")).unwrap();let g=b.issue(&f,0).unwrap();assert!(b.consume(&g.grant_id,1).is_err());assert!(b.consume(&g.grant_id,0).is_err());fs::remove_dir_all(r).unwrap()}
