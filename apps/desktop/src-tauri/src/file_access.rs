@@ -6,10 +6,32 @@ const EXT:&[&str]=&["wav","aiff","aif","flac","mp3","ogg"];
 #[derive(Serialize)] pub struct FileGrantDescriptor{pub grant_id:String,pub display_name:String}
 struct Grant{deck:u32,path:PathBuf,expires:Instant}
 pub struct FileAuthorizationBroker{cache:PathBuf,grants:Mutex<HashMap<Uuid,Grant>>}
+
+struct StagedFileGuard { path: PathBuf, keep: bool }
+impl Drop for StagedFileGuard {
+ fn drop(&mut self) {
+  if !self.keep { let _ = fs::remove_file(&self.path); }
+ }
+}
+
 impl FileAuthorizationBroker{
+ fn purge_expired(&self) -> Result<(),String> {
+  let expired = {
+   let mut grants = self.grants.lock().map_err(|_|"Authorization state unavailable.")?;
+   let now = Instant::now();
+   let ids: Vec<Uuid> = grants.iter()
+    .filter_map(|(id, grant)| (grant.expires <= now).then_some(*id))
+    .collect();
+   ids.into_iter().filter_map(|id| grants.remove(&id).map(|grant| grant.path)).collect::<Vec<_>>()
+  };
+  for path in expired { let _ = fs::remove_file(path); }
+  Ok(())
+ }
+
  pub fn new(cache:PathBuf)->io::Result<Self>{fs::create_dir_all(&cache)?;let cache=fs::canonicalize(cache)?;for e in fs::read_dir(&cache)?{let e=e?;if e.file_name().to_string_lossy().starts_with("mfx-import-"){let t=e.file_type()?;if t.is_file()&&!t.is_symlink(){fs::remove_file(e.path())?;}}}Ok(Self{cache,grants:Mutex::new(HashMap::new())})}
  pub fn issue(&self,selected:&Path,deck:u32)->Result<FileGrantDescriptor,String>{
   if deck>1{return Err("Invalid deck.".into())}
+  self.purge_expired()?;
   let ext=selected.extension().and_then(|x|x.to_str()).map(str::to_ascii_lowercase).ok_or("Unsupported audio file.")?;
   if !EXT.contains(&ext.as_str()){return Err("Unsupported audio file type.".into())}
   let before=fs::symlink_metadata(selected).map_err(|_|"Selected file unavailable.")?;
@@ -21,25 +43,27 @@ impl FileAuthorizationBroker{
   let path_meta=path_check.metadata().map_err(|_|"Selected file metadata unavailable.")?;
   if !opened.is_file()||!path_meta.is_file()||!same_file(&source,&path_check){return Err("Selected file changed during authorization.".into())}
   let id=Uuid::new_v4();let staged_path=self.cache.join(format!("mfx-import-{id}.{ext}"));
+  let mut staged_guard = StagedFileGuard { path: staged_path.clone(), keep: false };
   let mut staged=OpenOptions::new().write(true).create_new(true).open(&staged_path).map_err(|_|"Private import staging failed.")?;
-  if let Err(e)=io::copy(&mut source,&mut staged){let _=fs::remove_file(&staged_path);return Err(format!("Audio staging failed: {e}"))}
-  if let Err(e)=staged.flush(){let _=fs::remove_file(&staged_path);return Err(format!("Audio staging failed: {e}"))}
+  io::copy(&mut source,&mut staged).map_err(|e|format!("Audio staging failed: {e}"))?;
+  staged.flush().map_err(|e|format!("Audio staging failed: {e}"))?;
   let after=source.metadata().map_err(|_|"Selected file could not be revalidated.")?;
   let now=File::open(&canonical).map_err(|_|"Selected file changed during import.")?;
   let link=fs::symlink_metadata(selected).map_err(|_|"Selected file changed during import.")?;
-  if !same_file(&source,&now)||link.file_type().is_symlink()||after.len()!=opened.len()||after.modified().ok()!=opened.modified().ok(){drop(staged);let _=fs::remove_file(&staged_path);return Err("Selected file changed during import; select it again.".into())}
+  if !same_file(&source,&now)||link.file_type().is_symlink()||after.len()!=opened.len()||after.modified().ok()!=opened.modified().ok(){return Err("Selected file changed during import; select it again.".into())}
   let name=selected.file_name().and_then(|x|x.to_str()).unwrap_or("Audio file").to_string();
   self.grants.lock().map_err(|_|"Authorization state unavailable.")?.insert(id,Grant{deck,path:staged_path,expires:Instant::now()+TTL});
+  staged_guard.keep = true;
   Ok(FileGrantDescriptor{grant_id:id.to_string(),display_name:name})
  }
  pub fn consume(&self,token:&str,deck:u32)->Result<PathBuf,String>{
   let id=Uuid::parse_str(token).map_err(|_|"Invalid file authorization.")?;
   let grant=self.grants.lock().map_err(|_|"Authorization state unavailable.")?.remove(&id).ok_or("File authorization is missing, expired, or already used.")?;
   if grant.deck!=deck||grant.expires<=Instant::now(){let _=fs::remove_file(&grant.path);return Err("File authorization is invalid or expired.".into())}
-  let m=fs::symlink_metadata(&grant.path).map_err(|_|"Authorized import unavailable.")?;
-  if !m.is_file()||m.file_type().is_symlink(){return Err("Authorized import failed validation.".into())}
-  let path=fs::canonicalize(&grant.path).map_err(|_|"Authorized import failed validation.")?;
-  if path.parent()!=Some(self.cache.as_path()){return Err("Authorized import escaped the application cache.".into())}
+  let m=match fs::symlink_metadata(&grant.path){Ok(m)=>m,Err(_)=>{let _=fs::remove_file(&grant.path);return Err("Authorized import unavailable.".into())}};
+  if !m.is_file()||m.file_type().is_symlink(){let _=fs::remove_file(&grant.path);return Err("Authorized import failed validation.".into())}
+  let path=match fs::canonicalize(&grant.path){Ok(p)=>p,Err(_)=>{let _=fs::remove_file(&grant.path);return Err("Authorized import failed validation.".into())}};
+  if path.parent()!=Some(self.cache.as_path()){let _=fs::remove_file(&grant.path);return Err("Authorized import escaped the application cache.".into())}
   Ok(path)
  }
  pub fn revoke(&self,token:&str)->Result<(),String>{let id=Uuid::parse_str(token).map_err(|_|"Invalid file authorization.")?;if let Some(g)=self.grants.lock().map_err(|_|"Authorization state unavailable.")?.remove(&id){let _=fs::remove_file(g.path);}Ok(())}
