@@ -70,14 +70,34 @@ No native callback architecture change was made in this pass because that change
 
 ## Verification boundary
 
-This pass is a source-level repair, not a successful build or runtime certification. No Windows compiler, JUCE runtime, audio device, or physical playback test was executed by this audit. The changes must pass:
+This pass is a source-level repair with successful Windows CI build verification, but not runtime playback certification. GitHub Actions run 17 completed successfully on Windows 2022. The changes passed:
 - cargo fmt --check
 - cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 - npm ci and npm run build
 - Windows CMake/JUCE build and installer generation
 - ABI v1 compatibility checks
 - Native import/load/unload/replacement tests
-- Two-deck hardware playback and audio capture tests
+- Two-deck hardware playback and audio capture tests (still pending; CI did not attach a physical audio device or verify audible playback)
+
+### CI evidence — run 17
+
+- Run ID: 50640931111
+- Commit: f9c074635f653e92b87b7b91def8b7704f237bc0
+- Overall result: SUCCESS
+- JUCE CMake configuration: PASS
+- Native audio DLL build and existence check: PASS
+- React/TypeScript production build: PASS
+- Rust/Tauri compilation through cargo test: PASS
+- File authorization regression tests: 6 passed, 0 failed
+- Windows NSIS installer: generated
+- Windows MSI installer: generated
+- Installer checksum verification: PASS
+- Artifact ID: 17372726293
+- Artifact SHA-256: 5827ef3f54fb8133a6ae501a17417f43d673db6fefb2bacd88e24ef7fc55895a
+- MSI SHA-256: 925ea92949896dd0a8fd69cd3619f7d86afbe6996bb99d24498e26186202434b
+- NSIS SHA-256: 50ec6e54f767a122e5fe1afb8e38c0c6002cb4a0de810c3085b3a584d9f73bb0
+
+The CI run proves that the revised code compiles and that the existing six file-authorization tests pass. It does not prove actual audio playback, two-deck synchronization, callback deadlines, device recovery, codec correctness, or sustained runtime stability.
 
 ## Preservation
 
