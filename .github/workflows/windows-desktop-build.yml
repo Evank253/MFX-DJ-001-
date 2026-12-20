@@ -49,6 +49,30 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Create Windows bundle icon before Tauri configuration is loaded
+        shell: pwsh
+        working-directory: apps/desktop/src-tauri
+        run: |
+          New-Item -ItemType Directory -Force -Path "icons" | Out-Null
+          $iconPath = Join-Path (Get-Location) "icons/icon.ico"
+
+          # Valid 1x1, 32-bit ICO fallback. This runs BEFORE the Tauri CLI
+          # parses bundle.icon, so the configured file exists at validation time.
+          [byte[]]$iconBytes = @(
+            0,0,1,0,1,0,
+            1,1,0,0,1,0,32,0,48,0,0,0,22,0,0,0,
+            40,0,0,0,1,0,0,0,2,0,0,0,1,0,32,0,
+            0,0,0,0,4,0,0,0,0,0,0,0,0,0,0,0,
+            0,0,0,0,0,0,0,0,
+            45,133,255,255,0,0,0,0
+          )
+          [System.IO.File]::WriteAllBytes($iconPath, $iconBytes)
+
+          if (!(Test-Path $iconPath) -or (Get-Item $iconPath).Length -ne 70) {
+            throw "Windows bundle icon was not created correctly: $iconPath"
+          }
+          Write-Host "Created bundle icon: $iconPath ($((Get-Item $iconPath).Length) bytes)"
+
       - name: Build Windows installers
         working-directory: apps/desktop
         run: npm run tauri -- build --bundles nsis,msi
