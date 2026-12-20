@@ -1,14 +1,17 @@
-name: Windows desktop build
+name: Windows desktop build and installer
 
 on:
   push:
-    branches: [Python-3]
+    branches: [Python-3, "mfx-dj/standalone-release-phase-1"]
   pull_request:
     branches: [Python-3]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  windows-build:
+  windows-release-candidate:
     runs-on: windows-2022
     steps:
       - name: Checkout
@@ -34,6 +37,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -46,6 +51,41 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Tauri desktop host
+      - name: Build Windows installers
         working-directory: apps/desktop
-        run: npm run tauri -- build --no-bundle
+        run: npm run tauri -- build --bundles nsis,msi
+
+      - name: Verify installers and generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $bundle = "apps/desktop/src-tauri/target/release/bundle"
+          if (!(Test-Path $bundle)) {
+            throw "Tauri bundle directory was not created."
+          }
+
+          $installers = Get-ChildItem -Path $bundle -Recurse -File |
+            Where-Object { $_.Extension -in @(".exe", ".msi") }
+
+          if ($installers.Count -eq 0) {
+            throw "No Windows installer (.exe or .msi) was produced."
+          }
+
+          $checksumFile = Join-Path $bundle "SHA256SUMS.txt"
+          $installers | ForEach-Object {
+            $hash = Get-FileHash -Path $_.FullName -Algorithm SHA256
+            "$($hash.Hash.ToLower())  $($_.Name)" | Out-File -FilePath $checksumFile -Append -Encoding utf8
+          }
+
+          Write-Host "Verified $($installers.Count) installer package(s)."
+          Get-Content $checksumFile
+
+      - name: Upload standalone installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: MFX-DJ-Windows-Installers
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/**/*.exe
+            apps/desktop/src-tauri/target/release/bundle/**/*.msi
+            apps/desktop/src-tauri/target/release/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
