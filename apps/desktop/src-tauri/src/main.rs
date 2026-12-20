@@ -1,192 +1,33 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
-use libloading::Library;
-use serde::Serialize;
-use std::{ffi::{CStr, CString}, path::{Path, PathBuf}, ptr::NonNull, sync::Mutex};
-use tauri::{Manager, State};
-
-type AbiVersion = unsafe extern "C" fn() -> u32;
-type Create = unsafe extern "C" fn() -> *mut std::ffi::c_void;
-type Destroy = unsafe extern "C" fn(*mut std::ffi::c_void);
-type Initialise = unsafe extern "C" fn(*mut std::ffi::c_void, *mut i8, u32) -> i32;
-type DeckCall = unsafe extern "C" fn(*mut std::ffi::c_void, u32) -> i32;
-type Load = unsafe extern "C" fn(*mut std::ffi::c_void, u32, *const i8, *mut i8, u32) -> i32;
-type Seek = unsafe extern "C" fn(*mut std::ffi::c_void, u32, f64) -> i32;
-type Gain = unsafe extern "C" fn(*mut std::ffi::c_void, u32, f32) -> i32;
-type SetFloat = unsafe extern "C" fn(*mut std::ffi::c_void, f32) -> i32;
-
-#[repr(C)]
-#[derive(Default)]
-struct NativeStatus {
-    struct_size: u32, abi_version: u32, device_ready: u8,
-    loaded_a: u8, loaded_b: u8, playing_a: u8, playing_b: u8,
-    duration_a_seconds: f64, duration_b_seconds: f64,
-    position_a_seconds: f64, position_b_seconds: f64,
+mod file_access;
+use file_access::{FileAuthorizationBroker,FileGrantDescriptor};
+use libloading::Library;use serde::Serialize;
+use std::{ffi::{CStr,CString},path::PathBuf,ptr::NonNull,sync::Mutex};
+use tauri::{Manager,State};use tauri_plugin_dialog::DialogExt;
+type AbiVersion=unsafe extern "C" fn()->u32;type Create=unsafe extern "C" fn()->*mut std::ffi::c_void;type Destroy=unsafe extern "C" fn(*mut std::ffi::c_void);type Initialise=unsafe extern "C" fn(*mut std::ffi::c_void,*mut i8,u32)->i32;type DeckCall=unsafe extern "C" fn(*mut std::ffi::c_void,u32)->i32;type Load=unsafe extern "C" fn(*mut std::ffi::c_void,u32,*const i8,*mut i8,u32)->i32;type Seek=unsafe extern "C" fn(*mut std::ffi::c_void,u32,f64)->i32;type Gain=unsafe extern "C" fn(*mut std::ffi::c_void,u32,f32)->i32;type SetFloat=unsafe extern "C" fn(*mut std::ffi::c_void,f32)->i32;
+const ABI:u32=1;
+#[repr(C)]#[derive(Default)]struct NativeStatus{struct_size:u32,abi_version:u32,device_ready:u8,loaded_a:u8,loaded_b:u8,playing_a:u8,playing_b:u8,duration_a_seconds:f64,duration_b_seconds:f64,position_a_seconds:f64,position_b_seconds:f64}
+#[derive(Serialize)]struct DeckStatus{loaded:bool,playing:bool,duration:f64,position:f64}
+#[derive(Serialize)]struct EngineStatus{connected:bool,device_ready:bool,deck_a:DeckStatus,deck_b:DeckStatus,output_device:String}
+struct NativeEngine{_library:Library,handle:NonNull<std::ffi::c_void>}unsafe impl Send for NativeEngine{}
+impl NativeEngine{
+ fn candidates(app:&tauri::AppHandle)->Vec<PathBuf>{let mut p=Vec::new();if let Ok(r)=app.path().resource_dir(){p.push(r.join("mfx_dj_audio_engine.dll"))}if let Ok(e)=std::env::current_exe(){if let Some(d)=e.parent(){p.push(d.join("mfx_dj_audio_engine.dll"))}}if cfg!(debug_assertions){if let Ok(m)=std::env::var("CARGO_MANIFEST_DIR"){p.push(PathBuf::from(m).join("../../../audio-engine/build/mfx_dj_audio_engine.dll"))}}p}
+ fn load(app:&tauri::AppHandle)->Result<Self,String>{let path=Self::candidates(app).into_iter().find(|p|p.is_file()).ok_or("Packaged native audio engine unavailable.")?;unsafe{let lib=Library::new(&path).map_err(|_|"Native audio engine could not be loaded.")?;let abi:libloading::Symbol<AbiVersion>=lib.get(b"mfx_dj_audio_abi_version\0").map_err(|_|"Native audio ABI unavailable.")?;let version=abi();if version!=ABI{return Err(format!("Unsupported native audio ABI {version}; expected {ABI}."))}let create:libloading::Symbol<Create>=lib.get(b"mfx_dj_engine_create\0").map_err(|_|"Native engine entry point missing.")?;let handle=NonNull::new(create()).ok_or("Native engine allocation failed")?;let engine=Self{_library:lib,handle};let init:libloading::Symbol<Initialise>=engine._library.get(b"mfx_dj_engine_initialise\0").map_err(|_|"Native engine initialization unavailable.")?;let mut error=[0i8;512];let code=init(engine.handle.as_ptr(),error.as_mut_ptr(),512);if code!=0{let msg=CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned();return Err(if msg.is_empty(){format!("Audio device initialization failed ({code})")}else{msg})}Ok(engine)}}
+ fn load_authorized(&self,deck:u32,path:&std::path::Path)->Result<(),String>{let p=CString::new(path.to_str().ok_or("Authorized path is not UTF-8.")?).map_err(|_|"Invalid authorized path.")?;unsafe{let f:libloading::Symbol<Load>=self._library.get(b"mfx_dj_engine_load_file\0").map_err(|_|"Native load operation unavailable.")?;let mut error=[0i8;512];let code=f(self.handle.as_ptr(),deck,p.as_ptr(),error.as_mut_ptr(),512);if code==0{Ok(())}else{let msg=CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned();Err(if msg.is_empty(){format!("Track load failed ({code})")}else{msg})}}}
+ fn deck(&self,s:&[u8],d:u32)->Result<(),String>{unsafe{let f:libloading::Symbol<DeckCall>=self._library.get(s).map_err(|e|e.to_string())?;let c=f(self.handle.as_ptr(),d);if c==0{Ok(())}else{Err(format!("Native operation failed ({c})"))}}}
+ fn status(&self)->Result<EngineStatus,String>{unsafe{let f:libloading::Symbol<unsafe extern "C" fn(*mut std::ffi::c_void,*mut NativeStatus)->i32>=self._library.get(b"mfx_dj_engine_get_status\0").map_err(|e|e.to_string())?;let mut s=NativeStatus{struct_size:std::mem::size_of::<NativeStatus>() as u32,..Default::default()};if f(self.handle.as_ptr(),&mut s)!=0{return Err("Native status query failed.".into())}if s.abi_version!=ABI{return Err("Native status ABI mismatch.".into())}let mut n=[0i8;256];let nf:libloading::Symbol<unsafe extern "C" fn(*mut std::ffi::c_void,*mut i8,u32)->i32>=self._library.get(b"mfx_dj_engine_get_output_device_name\0").map_err(|e|e.to_string())?;nf(self.handle.as_ptr(),n.as_mut_ptr(),256);Ok(EngineStatus{connected:true,device_ready:s.device_ready!=0,deck_a:DeckStatus{loaded:s.loaded_a!=0,playing:s.playing_a!=0,duration:s.duration_a_seconds,position:s.position_a_seconds},deck_b:DeckStatus{loaded:s.loaded_b!=0,playing:s.playing_b!=0,duration:s.duration_b_seconds,position:s.position_b_seconds},output_device:CStr::from_ptr(n.as_ptr()).to_string_lossy().into_owned()})}}
 }
-
-#[derive(Serialize)]
-struct DeckStatus { loaded: bool, playing: bool, duration: f64, position: f64 }
-#[derive(Serialize)]
-struct EngineStatus { connected: bool, device_ready: bool, deck_a: DeckStatus, deck_b: DeckStatus, output_device: String }
-
-struct NativeEngine { _library: Library, handle: NonNull<std::ffi::c_void> }
-unsafe impl Send for NativeEngine {}
-
-impl NativeEngine {
-    fn library_candidates(app: &tauri::AppHandle) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        if let Ok(resource) = app.path().resource_dir() { paths.push(resource.join("mfx_dj_audio_engine.dll")); }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() { paths.push(parent.join("mfx_dj_audio_engine.dll")); }
-        }
-        paths.push(Path::new("..").join("..").join("audio-engine").join("build").join("mfx_dj_audio_engine.dll"));
-        paths
-    }
-
-    fn load(app: &tauri::AppHandle) -> Result<Self, String> {
-        let path = Self::library_candidates(app).into_iter().find(|p| p.exists())
-            .ok_or_else(|| "Native audio DLL not found. Build audio-engine and place mfx_dj_audio_engine.dll beside the app executable or in its resources.".to_string())?;
-        unsafe {
-            let library = Library::new(&path).map_err(|e| format!("Could not load {}: {e}", path.display()))?;
-            let create: libloading::Symbol<Create> = library.get(b"mfx_dj_engine_create\0").map_err(|e| e.to_string())?;
-            let handle = NonNull::new(create()).ok_or("Native engine allocation failed")?;
-            let engine = Self { _library: library, handle };
-            let initialise: libloading::Symbol<Initialise> = engine._library.get(b"mfx_dj_engine_initialise\0").map_err(|e| e.to_string())?;
-            let mut error = [0i8; 512];
-            let result = initialise(engine.handle.as_ptr(), error.as_mut_ptr(), error.len() as u32);
-            if result != 0 {
-                let message = CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned();
-                return Err(if message.is_empty() { format!("Audio device initialisation failed ({result})") } else { message });
-            }
-            Ok(engine)
-        }
-    }
-
-    fn call_deck(&self, symbol: &[u8], deck: u32) -> Result<(), String> {
-        unsafe {
-            let f: libloading::Symbol<DeckCall> = self._library.get(symbol).map_err(|e| e.to_string())?;
-            let code = f(self.handle.as_ptr(), deck);
-            if code == 0 { Ok(()) } else { Err(format!("Native audio operation failed ({code})")) }
-        }
-    }
-    fn status(&self) -> Result<EngineStatus, String> {
-        unsafe {
-            let f: libloading::Symbol<unsafe extern "C" fn(*mut std::ffi::c_void, *mut NativeStatus) -> i32> =
-                self._library.get(b"mfx_dj_engine_get_status\0").map_err(|e| e.to_string())?;
-            let mut s = NativeStatus { struct_size: std::mem::size_of::<NativeStatus>() as u32, ..Default::default() };
-            let code = f(self.handle.as_ptr(), &mut s);
-            if code != 0 { return Err(format!("Status query failed ({code})")); }
-            let mut name = [0i8; 256];
-            let name_fn: libloading::Symbol<unsafe extern "C" fn(*mut std::ffi::c_void, *mut i8, u32) -> i32> =
-                self._library.get(b"mfx_dj_engine_get_output_device_name\0").map_err(|e| e.to_string())?;
-            name_fn(self.handle.as_ptr(), name.as_mut_ptr(), name.len() as u32);
-            Ok(EngineStatus {
-                connected: true, device_ready: s.device_ready != 0,
-                deck_a: DeckStatus { loaded: s.loaded_a != 0, playing: s.playing_a != 0, duration: s.duration_a_seconds, position: s.position_a_seconds },
-                deck_b: DeckStatus { loaded: s.loaded_b != 0, playing: s.playing_b != 0, duration: s.duration_b_seconds, position: s.position_b_seconds },
-                output_device: CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned(),
-            })
-        }
-    }
-}
-impl Drop for NativeEngine {
-    fn drop(&mut self) {
-        unsafe {
-            if let Ok(f) = self._library.get::<Destroy>(b"mfx_dj_engine_destroy\0") { f(self.handle.as_ptr()); }
-        }
-    }
-}
-
+impl Drop for NativeEngine{fn drop(&mut self){unsafe{if let Ok(f)=self._library.get::<Destroy>(b"mfx_dj_engine_destroy\0"){f(self.handle.as_ptr())}}}}
 struct EngineState(Mutex<Option<NativeEngine>>);
-
-#[tauri::command]
-fn audio_initialise(app: tauri::AppHandle, state: State<'_, EngineState>) -> Result<EngineStatus, String> {
-    let engine = NativeEngine::load(&app)?;
-    let status = engine.status()?;
-    *state.0.lock().map_err(|_| "Audio state lock poisoned")? = Some(engine);
-    Ok(status)
-}
-#[tauri::command]
-fn audio_status(state: State<'_, EngineState>) -> Result<EngineStatus, String> {
-    let guard = state.0.lock().map_err(|_| "Audio state lock poisoned")?;
-    guard.as_ref().ok_or("Audio engine is not initialised")?.status()
-}
-#[tauri::command]
-fn audio_load_file(deck: u32, path: String, state: State<'_, EngineState>) -> Result<(), String> {
-    if deck > 1 { return Err("Deck must be 0 (A) or 1 (B)".into()); }
-    let path = CString::new(path).map_err(|_| "File path contains a NUL byte")?;
-    let guard = state.0.lock().map_err(|_| "Audio state lock poisoned")?;
-    let engine = guard.as_ref().ok_or("Audio engine is not initialised")?;
-    unsafe {
-        let f: libloading::Symbol<Load> = engine._library.get(b"mfx_dj_engine_load_file\0").map_err(|e| e.to_string())?;
-        let mut error = [0i8; 512];
-        let code = f(engine.handle.as_ptr(), deck, path.as_ptr(), error.as_mut_ptr(), error.len() as u32);
-        if code == 0 { Ok(()) } else {
-            let message = CStr::from_ptr(error.as_ptr()).to_string_lossy().into_owned();
-            Err(if message.is_empty() { format!("Track load failed ({code})") } else { message })
-        }
-    }
-}
-#[tauri::command]
-fn audio_transport(action: String, deck: u32, state: State<'_, EngineState>) -> Result<(), String> {
-    if deck > 1 { return Err("Deck must be 0 (A) or 1 (B)".into()); }
-    let symbol: &[u8] = match action.as_str() {
-        "play" => b"mfx_dj_engine_play\0", "pause" => b"mfx_dj_engine_pause\0",
-        "stop" => b"mfx_dj_engine_stop\0", "unload" => b"mfx_dj_engine_unload\0",
-        _ => return Err("Unsupported transport action".into())
-    };
-    let guard = state.0.lock().map_err(|_| "Audio state lock poisoned")?;
-    guard.as_ref().ok_or("Audio engine is not initialised")?.call_deck(symbol, deck)
-}
-#[tauri::command]
-fn audio_seek(deck: u32, seconds: f64, state: State<'_, EngineState>) -> Result<(), String> {
-    if deck > 1 || !seconds.is_finite() { return Err("Invalid deck or seek position".into()); }
-    let guard = state.0.lock().map_err(|_| "Audio state lock poisoned")?;
-    let engine = guard.as_ref().ok_or("Audio engine is not initialised")?;
-    unsafe {
-        let f: libloading::Symbol<Seek> = engine._library.get(b"mfx_dj_engine_seek\0").map_err(|e| e.to_string())?;
-        let code = f(engine.handle.as_ptr(), deck, seconds);
-        if code == 0 { Ok(()) } else { Err(format!("Seek failed ({code})")) }
-    }
-}
-#[tauri::command]
-fn audio_set_deck_gain(deck: u32, gain: f32, state: State<'_, EngineState>) -> Result<(), String> {
-    if deck > 1 || !gain.is_finite() { return Err("Invalid deck or gain".into()); }
-    let guard = state.0.lock().map_err(|_| "Audio state lock poisoned")?;
-    let engine = guard.as_ref().ok_or("Audio engine is not initialised")?;
-    unsafe {
-        let f: libloading::Symbol<Gain> = engine._library.get(b"mfx_dj_engine_set_deck_gain\0").map_err(|e| e.to_string())?;
-        let code = f(engine.handle.as_ptr(), deck, gain);
-        if code == 0 { Ok(()) } else { Err(format!("Deck gain failed ({code})")) }
-    }
-}
-#[tauri::command]
-fn audio_set_crossfader(value: f32, state: State<'_, EngineState>) -> Result<(), String> {
-    set_single_float(b"mfx_dj_engine_set_crossfader\0", value, &state)
-}
-#[tauri::command]
-fn audio_set_master_gain(value: f32, state: State<'_, EngineState>) -> Result<(), String> {
-    set_single_float(b"mfx_dj_engine_set_master_gain\0", value, &state)
-}
-fn set_single_float(symbol: &[u8], value: f32, state: &State<'_, EngineState>) -> Result<(), String> {
-    if !value.is_finite() { return Err("Gain must be finite".into()); }
-    let guard = state.0.lock().map_err(|_| "Audio state lock poisoned")?;
-    let engine = guard.as_ref().ok_or("Audio engine is not initialised")?;
-    unsafe {
-        let f: libloading::Symbol<SetFloat> = engine._library.get(symbol).map_err(|e| e.to_string())?;
-        let code = f(engine.handle.as_ptr(), value);
-        if code == 0 { Ok(()) } else { Err(format!("Mixer control failed ({code})")) }
-    }
-}
-
-fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(EngineState(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![
-            audio_initialise, audio_status, audio_load_file, audio_transport,
-            audio_seek, audio_set_deck_gain, audio_set_crossfader, audio_set_master_gain
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running MFX-DJ");
-}
+#[tauri::command]fn audio_initialise(app:tauri::AppHandle,state:State<'_,EngineState>)->Result<EngineStatus,String>{let e=NativeEngine::load(&app)?;let s=e.status()?;*state.0.lock().map_err(|_|"Audio state lock poisoned")?=Some(e);Ok(s)}
+#[tauri::command]fn audio_status(state:State<'_,EngineState>)->Result<EngineStatus,String>{state.0.lock().map_err(|_|"Audio state lock poisoned")?.as_ref().ok_or("Audio engine is not initialized")?.status()}
+#[tauri::command]fn audio_pick_file(app:tauri::AppHandle,deck:u32,broker:State<'_,FileAuthorizationBroker>)->Result<Option<FileGrantDescriptor>,String>{if deck>1{return Err("Invalid deck.".into())}let picked=app.dialog().file().add_filter("Audio",&["wav","aiff","aif","flac","mp3","ogg"]).blocking_pick_file();let Some(picked)=picked else{return Ok(None)};let path=picked.into_path().map_err(|_|"Selected file path unavailable.")?;broker.issue(&path,deck).map(Some)}
+#[tauri::command]fn audio_load_grant(deck:u32,grant_id:String,broker:State<'_,FileAuthorizationBroker>,state:State<'_,EngineState>)->Result<(),String>{if deck>1{return Err("Invalid deck.".into())}let path=broker.consume(&grant_id,deck)?;let guard=state.0.lock().map_err(|_|"Audio state lock poisoned")?;let engine=guard.as_ref().ok_or("Audio engine is not initialized")?;if let Err(e)=engine.load_authorized(deck,&path){let _=std::fs::remove_file(&path);return Err(e)}Ok(())}
+#[tauri::command]fn audio_revoke_grant(grant_id:String,broker:State<'_,FileAuthorizationBroker>)->Result<(),String>{broker.revoke(&grant_id)}
+#[tauri::command]fn audio_transport(action:String,deck:u32,state:State<'_,EngineState>)->Result<(),String>{if deck>1{return Err("Invalid deck.".into())}let symbol:&[u8]=match action.as_str(){"play"=>b"mfx_dj_engine_play\0","pause"=>b"mfx_dj_engine_pause\0","stop"=>b"mfx_dj_engine_stop\0","unload"=>b"mfx_dj_engine_unload\0",_=>return Err("Unsupported transport action".into())};state.0.lock().map_err(|_|"Audio state lock poisoned")?.as_ref().ok_or("Audio engine is not initialized")?.deck(symbol,deck)}
+#[tauri::command]fn audio_seek(deck:u32,seconds:f64,state:State<'_,EngineState>)->Result<(),String>{if deck>1||!seconds.is_finite(){return Err("Invalid deck or seek position".into())}let g=state.0.lock().map_err(|_|"Audio state lock poisoned")?;let e=g.as_ref().ok_or("Audio engine is not initialized")?;unsafe{let f:libloading::Symbol<Seek>=e._library.get(b"mfx_dj_engine_seek\0").map_err(|x|x.to_string())?;if f(e.handle.as_ptr(),deck,seconds)==0{Ok(())}else{Err("Seek failed.".into())}}}
+#[tauri::command]fn audio_set_deck_gain(deck:u32,gain:f32,state:State<'_,EngineState>)->Result<(),String>{if deck>1||!gain.is_finite(){return Err("Invalid deck or gain".into())}let g=state.0.lock().map_err(|_|"Audio state lock poisoned")?;let e=g.as_ref().ok_or("Audio engine is not initialized")?;unsafe{let f:libloading::Symbol<Gain>=e._library.get(b"mfx_dj_engine_set_deck_gain\0").map_err(|x|x.to_string())?;if f(e.handle.as_ptr(),deck,gain)==0{Ok(())}else{Err("Gain update failed.".into())}}}
+#[tauri::command]fn audio_set_crossfader(value:f32,state:State<'_,EngineState>)->Result<(),String>{set_float(b"mfx_dj_engine_set_crossfader\0",value,&state)}
+#[tauri::command]fn audio_set_master_gain(value:f32,state:State<'_,EngineState>)->Result<(),String>{set_float(b"mfx_dj_engine_set_master_gain\0",value,&state)}
+fn set_float(sym:&[u8],v:f32,s:&State<'_,EngineState>)->Result<(),String>{if !v.is_finite(){return Err("Invalid mixer value".into())}let g=s.0.lock().map_err(|_|"Audio state lock poisoned")?;let e=g.as_ref().ok_or("Audio engine is not initialized")?;unsafe{let f:libloading::Symbol<SetFloat>=e._library.get(sym).map_err(|x|x.to_string())?;if f(e.handle.as_ptr(),v)==0{Ok(())}else{Err("Mixer update failed.".into())}}}
+fn main(){tauri::Builder::default().plugin(tauri_plugin_dialog::init()).manage(EngineState(Mutex::new(None))).setup(|app|{let dir=app.path().app_cache_dir().map_err(|e|format!("App cache unavailable: {e}"))?.join("authorized-imports");app.manage(FileAuthorizationBroker::new(dir).map_err(|e|format!("File broker initialization failed: {e}"))?);Ok(())}).invoke_handler(tauri::generate_handler![audio_initialise,audio_status,audio_pick_file,audio_load_grant,audio_revoke_grant,audio_transport,audio_seek,audio_set_deck_gain,audio_set_crossfader,audio_set_master_gain]).run(tauri::generate_context!()).expect("error while running MFX-DJ")}
