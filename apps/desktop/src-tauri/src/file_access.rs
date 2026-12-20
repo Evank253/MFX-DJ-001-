@@ -45,7 +45,7 @@ impl FileAuthorizationBroker{
  #[cfg(test)] fn expire(&self,token:&str){if let Ok(id)=Uuid::parse_str(token){if let Ok(mut g)=self.grants.lock(){if let Some(x)=g.get_mut(&id){x.expires=Instant::now()-Duration::from_secs(1)}}}}
 }
 #[cfg(unix)] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{use std::os::unix::fs::MetadataExt;a.dev()==b.dev()&&a.ino()==b.ino()}
-#[cfg(windows)] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{use std::os::windows::fs::MetadataExt;a.volume_serial_number()==b.volume_serial_number()&&a.file_index()==b.file_index()}
+#[cfg(windows)] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{use std::os::windows::fs::MetadataExt;match (a.volume_serial_number(),a.file_index(),b.volume_serial_number(),b.file_index()){(Some(av),Some(ai),Some(bv),Some(bi))=>av==bv&&ai==bi,_=>false}}
 #[cfg(not(any(unix,windows)))] fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{a.len()==b.len()&&a.modified().ok()==b.modified().ok()}
 #[cfg(test)] mod tests{
  use super::*;use std::io::Write;
