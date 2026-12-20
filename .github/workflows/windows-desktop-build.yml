@@ -49,6 +49,9 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Run native file authorization regression tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
       - name: Create Windows bundle icon before Tauri configuration is loaded
         shell: pwsh
         working-directory: apps/desktop/src-tauri
