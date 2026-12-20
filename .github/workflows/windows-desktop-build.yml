@@ -2,7 +2,7 @@ name: Windows desktop build and installer
 
 on:
   push:
-    branches: [Python-3, "mfx-dj/standalone-release-phase-1"]
+    branches: [Python-3, "mfx-dj/standalone-release-phase-1", "mfx-dj/1.0-core-audio-fixes"]
   pull_request:
     branches: [Python-3]
   workflow_dispatch:

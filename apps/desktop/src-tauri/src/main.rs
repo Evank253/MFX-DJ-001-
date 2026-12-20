@@ -382,6 +382,15 @@ fn native_result(result: i32, operation: &str) -> Result<(), String> {
     }
 }
 
+struct PendingImportGuard { path: PathBuf, retain: bool }
+impl Drop for PendingImportGuard {
+    fn drop(&mut self) {
+        if !self.retain {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 struct EngineStateInner {
     engine: Option<NativeEngine>,
     staged_imports: [Option<PathBuf>; 2],
@@ -483,6 +492,7 @@ fn audio_load_grant(
     }
 
     let staged_path = broker.consume(&grant_id, deck)?;
+    let mut import_guard = PendingImportGuard { path: staged_path.clone(), retain: false };
     let mut guard = state
         .0
         .lock()
@@ -493,14 +503,12 @@ fn audio_load_grant(
         .as_ref()
         .ok_or_else(|| "Audio engine is not initialized.".to_string())?;
 
-    if let Err(error) = engine.load_authorized(deck, &staged_path) {
-        let _ = std::fs::remove_file(&staged_path);
-        return Err(error);
-    }
+    engine.load_authorized(deck, &staged_path)?;
 
     // The native reader now owns an open reader for this staged copy. Retain
     // the file until that deck is unloaded, replaced, or the engine shuts down.
     let old_path = guard.staged_imports[deck as usize].replace(staged_path);
+    import_guard.retain = true;
     if let Some(old_path) = old_path {
         let _ = std::fs::remove_file(old_path);
     }
