@@ -37,8 +37,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: apps/desktop
@@ -71,6 +69,7 @@ jobs:
           }
 
           $checksumFile = Join-Path $bundle "SHA256SUMS.txt"
+          if (Test-Path $checksumFile) { Remove-Item $checksumFile }
           $installers | ForEach-Object {
             $hash = Get-FileHash -Path $_.FullName -Algorithm SHA256
             "$($hash.Hash.ToLower())  $($_.Name)" | Out-File -FilePath $checksumFile -Append -Encoding utf8
